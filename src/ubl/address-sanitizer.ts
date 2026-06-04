@@ -122,7 +122,7 @@ function stripAdministrativeWords(s: string): string {
  * @returns
  */
 function extractSectorNumber(normalized: string): SectorNumber | null {
-  const m = normalized.match(/\b(?:sectorul|sector|s)\s*[:.-]?\s*0?([1-6])\b/);
+  const m = normalized.match(/\b(?:sectorul|sector|s)\s*[:.-]?\s*0?([1-6])(?!\d)/);
 
   if (!m) return null;
 

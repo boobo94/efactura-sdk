@@ -619,6 +619,7 @@ describe('UblBuilder Tests', () => {
           ['Sectorul_6', 'SECTOR6'], // separators normalized
           ['Sect. 3', 'SECTOR3'], // "sect" -> "sectorul" via normalizeInput
           ['Sector 3 Mun. Bucureşti', 'SECTOR3'], // extra words
+          ['Sector 2Bucuresti', 'SECTOR2'], // no space but still extractable
         ])('sanitizeBucharestSector(%p) -> %p', (input, expected) => {
           expect(sanitizeBucharestSector(input)).toBe(expected);
         });
