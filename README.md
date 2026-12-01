@@ -1,6 +1,6 @@
-# ANAF e-Factura TypeScript SDK
+# ANAF eFactura SDK in TypeScript
 
-A comprehensive TypeScript SDK for interacting with the Romanian ANAF e-Factura system. This SDK provides OAuth 2.0 authentication, document upload/download, validation, UBL generation, and company data lookup capabilities.
+A comprehensive TypeScript SDK for interacting with the Romanian ANAF eFactura system. This SDK provides OAuth 2.0 authentication, document upload/download, validation, UBL generation, and company data lookup capabilities.
 
 ## Features
 
