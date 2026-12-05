@@ -162,6 +162,65 @@ describe('InvoiceBuilder', () => {
       );
     });
 
+    test('handles reverse charge lines with category AE at 0% and VATEX-EU-AE', () => {
+      const invoiceData: InvoiceInput = {
+        ...createBaseInvoice(),
+        lines: [
+          {
+            name: 'Consulting services',
+            quantity: 1,
+            unitPrice: 100,
+            taxCategory: 'AE',
+          },
+          {
+            name: 'Standard item',
+            quantity: 1,
+            unitPrice: 50,
+            taxPercent: 19,
+          },
+        ],
+      };
+
+      const xml = buildInvoiceXml(invoiceData);
+      const normalizedXml = compactXml(xml);
+
+      expect(normalizedXml).toContain(
+        '<cac:ClassifiedTaxCategory><cbc:ID>AE</cbc:ID><cbc:Percent>0.00</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:ClassifiedTaxCategory>'
+      );
+      expect(normalizedXml).toContain(
+        '<cbc:TaxableAmountcurrencyID="RON">100.00</cbc:TaxableAmount><cbc:TaxAmountcurrencyID="RON">0.00</cbc:TaxAmount><cac:TaxCategory><cbc:ID>AE</cbc:ID><cbc:Percent>0.00</cbc:Percent><cbc:TaxExemptionReasonCode>VATEX-EU-AE</cbc:TaxExemptionReasonCode><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory>'
+      );
+      // Only the standard line carries VAT: 50 * 19% = 9.50
+      expect(xml).toContain('<cbc:TaxInclusiveAmount currencyID="RON">159.50</cbc:TaxInclusiveAmount>');
+    });
+
+    test.each([
+      [{ taxCategory: 'AE', taxPercent: 19 }, 'Line 1: Tax category AE requires a tax percent of 0'],
+      [{ taxCategory: 'Z', taxPercent: 9 }, 'Line 1: Tax category Z requires a tax percent of 0'],
+      [{ taxCategory: 'O', taxPercent: 5 }, 'Line 1: Tax category O requires a tax percent of 0'],
+      [{ taxCategory: 'S' }, 'Line 1: Tax category S requires a tax percent greater than 0'],
+      [{ taxCategory: 'ae' }, 'Line 1: Tax category must be one of O, S, Z, AE'],
+    ])('rejects inconsistent tax category %o', (overrides, expectedMessage) => {
+      const invoiceData = {
+        ...createBaseInvoice(),
+        lines: [{ name: 'Item', quantity: 1, unitPrice: 10, ...overrides }],
+      } as InvoiceInput;
+
+      expect(() => buildInvoiceXml(invoiceData)).toThrow(expectedMessage);
+    });
+
+    test('rejects reverse charge for a supplier that is not VAT registered', () => {
+      const invoiceData: InvoiceInput = {
+        ...createBaseInvoice(),
+        supplier: { ...createBaseInvoice().supplier, isVatPayer: false },
+        lines: [{ name: 'Item', quantity: 1, unitPrice: 10, taxCategory: 'AE' }],
+      };
+
+      expect(() => buildInvoiceXml(invoiceData)).toThrow(
+        'Tax category AE (reverse charge) requires a VAT-registered supplier'
+      );
+    });
+
     test('adds zero tax subtotal when invoice has no lines and formats dates', () => {
       const invoiceData: InvoiceInput = {
         ...createBaseInvoice(),

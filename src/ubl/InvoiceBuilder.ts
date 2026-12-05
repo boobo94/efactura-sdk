@@ -111,6 +111,61 @@ function calculateLineExtension(line: InvoiceLine): number {
   return parseFloat((line.quantity * roundedUnitPrice).toFixed(2));
 }
 
+const TAX_CATEGORY_IDS: TaxCategoryId[] = ['O', 'S', 'Z', 'AE'];
+
+/**
+ * Resolve the VAT category, effective percent and exemption reason for a line.
+ * An explicit line.taxCategory wins; otherwise the category is derived from
+ * the supplier's VAT status and taxPercent.
+ */
+function resolveTaxCategory(
+  line: InvoiceLine,
+  isSupplierVatPayer: boolean
+): { categoryId: TaxCategoryId; percent: number; exemptionReasonCode?: string } {
+  const taxPercent = line.taxPercent || 0;
+
+  if (line.taxCategory === 'AE') {
+    /**
+     * AE – Reverse charge
+     * VAT is due by the buyer (e.g. EU B2B services). Always 0%.
+     */
+    return { categoryId: 'AE', percent: 0, exemptionReasonCode: 'VATEX-EU-AE' };
+  }
+
+  if (line.taxCategory === 'O' || (!line.taxCategory && !isSupplierVatPayer)) {
+    /**
+     * O – Not subject to VAT
+     * VAT does not apply at all. The operation is outside VAT scope.
+     *
+     * Typical situations:
+     * - Compensation, penalties
+     * - Pure reimbursements
+     * - Certain transport / platform settlements
+     * - Activities legally outside VAT scope
+     */
+    return { categoryId: 'O', percent: taxPercent, exemptionReasonCode: 'VATEX-EU-O' };
+  }
+
+  if (line.taxCategory === 'S' || (!line.taxCategory && taxPercent > 0)) {
+    /**
+     * S - Standard rated
+     * VAT is applicable. Most common category for Romanian invoices.
+     *
+     * Requires cbc:Percent (e.g. 19, 9, 5)
+     */
+    return { categoryId: 'S', percent: taxPercent };
+  }
+
+  /**
+   * Z – Zero-rated VAT
+   *
+   * Typical situations:
+   * - Exports outside EU
+   * - Other legally zero-rated operations
+   */
+  return { categoryId: 'Z', percent: taxPercent };
+}
+
 /**
  * Group lines by tax percentage for proper tax calculation
  * @param lines Invoice lines
@@ -121,46 +176,9 @@ function groupLinesByTax(lines: InvoiceLine[], isSupplierVatPayer: boolean): Tax
   const taxGroups = new Map<string, TaxGroup>();
 
   lines.forEach((line) => {
-    const taxPercent = line.taxPercent || 0;
+    const { categoryId, percent: taxPercent, exemptionReasonCode } = resolveTaxCategory(line, isSupplierVatPayer);
     const lineExtension = calculateLineExtension(line);
     const taxAmount = parseFloat((lineExtension * (taxPercent / 100)).toFixed(2));
-
-    // Determine tax category ID
-    let categoryId: TaxCategoryId;
-    let exemptionReasonCode: string | undefined;
-
-    if (!isSupplierVatPayer) {
-      /**
-       * O – Not subject to VAT
-       * VAT does not apply at all. The operation is outside VAT scope.
-       *
-       * Typical situations:
-       * - Compensation, penalties
-       * - Pure reimbursements
-       * - Certain transport / platform settlements
-       * - Activities legally outside VAT scope
-       */
-      categoryId = 'O';
-      exemptionReasonCode = 'VATEX-EU-O';
-    } else if (taxPercent > 0) {
-      /**
-       * S - Standard rated
-       * VAT is applicable. Most common category for Romanian invoices.
-       *
-       * Requires cbc:Percent (e.g. 19, 9, 5)
-       */
-      categoryId = 'S';
-    } else {
-      /**
-       * Z – Zero-rated VAT
-       *
-       * Typical situations:
-       * - Exports outside EU
-       * - Intra-Community supply (ICS)
-       * - Other legally zero-rated operations
-       */
-      categoryId = 'Z';
-    }
 
     const key = `${categoryId}-${taxPercent}`;
 
@@ -220,6 +238,12 @@ function validateInvoiceInput(input: InvoiceInput): void {
   // Only validate individual lines if there are any
   if (input.lines.length > 0) {
     input.lines.forEach((line, index) => validateLine(line, index));
+  }
+
+  // Reverse charge needs the seller VAT identifier (BR-AE-02), which is only
+  // written for VAT-registered suppliers
+  if (!input.supplier.isVatPayer && input.lines.some((line) => line.taxCategory === 'AE')) {
+    throw new AnafValidationError('Tax category AE (reverse charge) requires a VAT-registered supplier');
   }
 }
 
@@ -284,6 +308,20 @@ function validateLine(line: InvoiceLine, index: number): void {
   if (line.taxPercent !== undefined) {
     if (typeof line.taxPercent !== 'number' || line.taxPercent < 0 || line.taxPercent > 100) {
       throw new AnafValidationError(`Line ${index + 1}: Tax percent must be between 0 and 100`);
+    }
+  }
+
+  if (line.taxCategory !== undefined) {
+    if (!TAX_CATEGORY_IDS.includes(line.taxCategory)) {
+      throw new AnafValidationError(`Line ${index + 1}: Tax category must be one of ${TAX_CATEGORY_IDS.join(', ')}`);
+    }
+
+    const taxPercent = line.taxPercent || 0;
+    if (line.taxCategory === 'S' && taxPercent <= 0) {
+      throw new AnafValidationError(`Line ${index + 1}: Tax category S requires a tax percent greater than 0`);
+    }
+    if (line.taxCategory !== 'S' && taxPercent > 0) {
+      throw new AnafValidationError(`Line ${index + 1}: Tax category ${line.taxCategory} requires a tax percent of 0`);
     }
   }
 }
@@ -434,7 +472,7 @@ export function buildInvoiceXml(input: InvoiceInput): string {
         subtotalElement.ele('cbc:Percent').txt(group.percent.toFixed(2)).up();
       }
 
-      // Add exemption reason for category O
+      // Add exemption reason (O, AE)
       if (group.exemptionReasonCode) {
         subtotalElement.ele('cbc:TaxExemptionReasonCode').txt(group.exemptionReasonCode).up();
       }
@@ -488,18 +526,10 @@ export function buildInvoiceXml(input: InvoiceInput): string {
   input.lines.forEach((line, index) => {
     const lineId = line.id?.toString() || (index + 1).toString();
     const lineExtension = calculateLineExtension(line);
-    const taxPercent = line.taxPercent || 0;
     const roundedUnitPrice = parseFloat(line.unitPrice.toFixed(2));
 
     // Determine tax category for this line
-    let lineTaxCategory: TaxCategoryId;
-    if (!isSupplierVatPayer) {
-      lineTaxCategory = 'O';
-    } else if (taxPercent > 0) {
-      lineTaxCategory = 'S';
-    } else {
-      lineTaxCategory = 'Z';
-    }
+    const { categoryId: lineTaxCategory, percent: taxPercent } = resolveTaxCategory(line, isSupplierVatPayer);
 
     const lineElement = root
       .ele('cac:InvoiceLine')
