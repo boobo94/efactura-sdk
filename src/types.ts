@@ -328,6 +328,14 @@ export interface InvoiceLine {
   unitPrice: number;
   /** VAT percentage (default: 0) */
   taxPercent?: number;
+  /**
+   * Optional VAT category override. When omitted, the category is derived
+   * from the supplier's VAT status and taxPercent (O / S / Z).
+   * Use 'AE' for reverse charge (e.g. EU B2B services): the line is sent
+   * at 0% with exemption code VATEX-EU-AE.
+   * When set, 'S' needs taxPercent > 0; 'Z', 'O' and 'AE' need taxPercent 0 or unset.
+   */
+  taxCategory?: TaxCategoryId;
 }
 
 /**
@@ -597,5 +605,6 @@ export interface UploadStatusResponse extends StatusMessageResponse {
  * O – Not subject to VAT
  * S - Standard rated
  * Z – Zero-rated VAT
+ * AE – Reverse charge (VAT due by the buyer)
  */
-export type TaxCategoryId = 'O' | 'S' | 'Z';
+export type TaxCategoryId = 'O' | 'S' | 'Z' | 'AE';
